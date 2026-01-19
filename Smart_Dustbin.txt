@@ -1,0 +1,159 @@
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <ESP32Servo.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <UniversalTelegramBot.h>
+
+// ================= PIN =================
+#define TRIG        12
+#define ECHO        27
+#define IR_SENSOR   26
+#define BUZZER      25
+#define SERVO_PIN   23
+
+// ================= WIFI & TELEGRAM (ISI SENDIRI) =================
+// JANGAN commit credential asli ke repository publik
+const char* ssid     = "YOUR_WIFI_SSID";
+const char* password = "YOUR_WIFI_PASSWORD";
+
+#define BOT_TOKEN "YOUR_TELEGRAM_BOT_TOKEN"
+#define CHAT_ID   "YOUR_TELEGRAM_CHAT_ID"
+
+// ================================================================
+WiFiClientSecure secured_client;
+UniversalTelegramBot bot(BOT_TOKEN, secured_client);
+
+// ================= OBJECT =================
+Servo servo;
+Adafruit_SSD1306 display(128, 64, &Wire, -1);
+
+// ================= VARIABEL =================
+long duration;
+int distance;
+
+bool full = false;
+bool notifTerkirim = false;
+
+unsigned long ultrasonicTimer = 0;
+bool waitingToClose = false;
+
+// ================= OLED ALERT =================
+void drawEyesWithFullText() {
+  display.clearDisplay();
+
+  display.fillCircle(32, 28, 12, WHITE);
+  display.fillCircle(36, 30, 4, BLACK);
+
+  display.fillCircle(96, 28, 12, WHITE);
+  display.fillCircle(100, 30, 4, BLACK);
+
+  display.setTextSize(2);
+  display.setTextColor(WHITE);
+  display.setCursor(34, 48);
+  display.print("FULL");
+
+  display.display();
+}
+
+// ================= SETUP =================
+void setup() {
+  pinMode(TRIG, OUTPUT);
+  pinMode(ECHO, INPUT);
+  pinMode(IR_SENSOR, INPUT);
+  pinMode(BUZZER, OUTPUT);
+
+  servo.attach(SERVO_PIN);
+  servo.write(0);
+
+  Wire.begin(21, 22);
+  display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  display.clearDisplay();
+
+  Serial.begin(115200);
+
+  WiFi.begin(ssid, password);
+  secured_client.setInsecure();
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi Connected");
+}
+
+// ================= LOOP =================
+void loop() {
+
+  // ===== BACA IR (PRIORITAS TERTINGGI) =====
+  full = (digitalRead(IR_SENSOR) == LOW);
+
+  // ===== BACA ULTRASONIK =====
+  digitalWrite(TRIG, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG, LOW);
+
+  duration = pulseIn(ECHO, HIGH, 30000);
+  distance = duration * 0.034 / 2;
+
+  // ================= MODE FULL =================
+  if (full) {
+    servo.write(0);
+    digitalWrite(BUZZER, HIGH);
+
+    drawEyesWithFullText();
+
+    if (!notifTerkirim) {
+      bot.sendMessage(
+        CHAT_ID,
+        "⚠️ PERINGATAN!\nTempat sampah TERISI PENUH 🚮",
+        ""
+      );
+      notifTerkirim = true;
+    }
+
+    return;
+  }
+
+  // ================= MODE NORMAL =================
+  notifTerkirim = false;
+  digitalWrite(BUZZER, LOW);
+
+  // ===== LOGIKA ULTRASONIK + DELAY 2 DETIK =====
+  if (distance > 0 && distance < 15) {
+    servo.write(90);
+    waitingToClose = false;
+  } else {
+    if (!waitingToClose) {
+      ultrasonicTimer = millis();
+      waitingToClose = true;
+    }
+
+    if (millis() - ultrasonicTimer >= 2000) {
+      servo.write(0);
+      waitingToClose = false;
+    }
+  }
+
+  // ================= OLED NORMAL =================
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(WHITE);
+  display.setCursor(0, 0);
+
+  display.print("Jarak: ");
+  display.print(distance);
+  display.println(" cm");
+
+  if (distance < 15) {
+    display.println("STATUS: OPEN");
+  } else {
+    display.println("STATUS: READY");
+  }
+
+  display.display();
+  delay(200);
+}
